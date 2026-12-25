@@ -2,6 +2,31 @@
 
 ## 0.5
 
+### 0.5.1
+
+- With several addresses configured through `alt_hosts`, try the next address
+  when a node closes the connection during the handshake. A refused connection,
+  a timeout and a reset already did this. An answer from the server, such as a
+  failed login, still ends the attempt.
+- Raise `NetworkError` when the connection is lost during a query, both while
+  sending and while receiving. Sending raised the plain socket error, such as
+  `ConnectionResetError`, which is now the `__cause__`. Receiving raised
+  `OperationalError`, `DataError`, `ChecksumDoesntMatchError` or a bare
+  `struct.error`, depending on the last byte received. `NetworkError` is a
+  subclass of `OperationalError`, so code that catches `OperationalError` keeps
+  working. Code that catches one of the other types for a lost connection should
+  catch `NetworkError` instead. The query is not sent again. A clean close by
+  the server now closes the connection at once, also for direct users of the
+  protocol connection, as a reset already did. Not changed: with
+  streamed results, `fetchone()` and `async for` still end without an error when
+  the connection is lost.
+- `Connection.host` and `Connection.port` return the connected address while the
+  connection is open. Before connecting and after closing they return the first
+  configured address, as before.
+- Log a warning that names the connected address when it is not the first one.
+- `round_robin=True` warns once that it is not implemented. Addresses are tried
+  in the configured order, as before.
+
 ### 0.5.0
 
 - First PyPI release under the distribution name `ch-asyncio`. Existing Python

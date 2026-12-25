@@ -6,6 +6,7 @@ import socket
 import ssl
 import warnings
 from collections.abc import AsyncGenerator
+from functools import lru_cache
 from sys import platform
 from time import perf_counter, time
 from types import GeneratorType
@@ -400,6 +401,16 @@ def _prepare_insert_returning(query: str, has_data: bool) -> tuple[str, bool]:
     return query, upload
 
 
+@lru_cache(maxsize=None)  # Python shows a warning again after any catch_warnings() block.
+def _warn_round_robin_not_implemented() -> None:
+    # Skips this function and both constructors, to name the line that calls
+    # asynch.connection.Connection().
+    warnings.warn(
+        "round_robin is not implemented: addresses are tried in the configured order",
+        stacklevel=4,
+    )
+
+
 class QueryProcessingStage:
     """Determines till which state SELECT query should be executed."""
 
@@ -497,6 +508,8 @@ class Connection:
         self.sync_request_timeout = sync_request_timeout
         self.settings_is_important = settings_is_important
         self.round_robin = round_robin
+        if round_robin:
+            _warn_round_robin_not_implemented()
         self.tcp_keepalive = tcp_keepalive
         self.disable_reconnect = disable_reconnect
         self._lock = asyncio.Lock()
@@ -1132,6 +1145,11 @@ class Connection:
             if finalize_query:
                 self.terminate()
             raise SocketTimeoutError(str(e)) from e
+        except NetworkError:
+            # The reader reports a clean close this way, a reset arrives as an OSError.
+            if finalize_query:
+                await self.disconnect()
+            raise
         except (ConnectionError, OSError) as e:
             if finalize_query:
                 await self.disconnect()
@@ -1565,12 +1583,16 @@ class Connection:
         for host, port in self.hosts:
             logger.debug("Connecting to %s:%s", host, port)
             try:
-                return await self._connect_with_timeout(host, port)
-            except (asyncio.TimeoutError, SocketTimeoutError, OSError, ConnectionError) as e:
+                result = await self._connect_with_timeout(host, port)
+            except (asyncio.TimeoutError, SocketTimeoutError, NetworkError, OSError) as e:
                 err = e
                 logger.warning("Failed to connect to %s:%s", host, port, exc_info=True)
+            else:
+                if err is not None:
+                    logger.warning("Connected to the alternative address %s:%s", host, port)
+                return result
         if err is not None:
-            if isinstance(err, SocketTimeoutError):
+            if isinstance(err, (SocketTimeoutError, NetworkError)):
                 raise err
             if isinstance(err, asyncio.TimeoutError):
                 raise SocketTimeoutError(str(err)) from err

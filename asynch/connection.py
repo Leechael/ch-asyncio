@@ -144,11 +144,13 @@ class Connection:
 
     @property
     def host(self) -> str:
-        return self._host
+        """The connected host, or the first configured one while not connected."""
+        return self._connection.host if self.connected else self._host
 
     @property
     def port(self) -> int:
-        return self._port
+        """The connected port, or the first configured one while not connected."""
+        return self._connection.port if self.connected else self._port
 
     @property
     def user(self) -> str:

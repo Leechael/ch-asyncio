@@ -89,7 +89,7 @@ class BlockReader:
 
             has_custom_serialization = False
             if revision >= constants.DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION:
-                flag = await read_serialization_byte(self.reader, "custom serialization flag")
+                flag = await read_serialization_byte(self.reader)
                 if flag not in (0, 1):
                     raise DataError(f"Invalid Native custom serialization flag: {flag}")
                 has_custom_serialization = bool(flag)

@@ -2,7 +2,7 @@ from enum import IntEnum
 from struct import Struct, iter_unpack
 from struct import error as struct_error
 
-from ...errors import ColumnTypeMismatchException, DataError, OperationalError, StructPackException
+from ...errors import ColumnTypeMismatchException, DataError, StructPackException
 from ..streams.buffered import BufferedReader, BufferedWriter
 
 
@@ -22,21 +22,14 @@ _SPARSE_END_OF_GRANULE = 1 << 62
 _INDEX_FORMATS = {1: "<B", 2: "<H", 4: "<I", 8: "<Q"}
 
 
-async def _read_serialization_bytes(reader, size, field):
-    data = await reader.read_bytes(size)
-    if len(data) != size:
-        raise DataError(f"Truncated Native {field}")
-    return data
-
-
-async def read_serialization_byte(reader, field):
-    return (await _read_serialization_bytes(reader, 1, field))[0]
+async def read_serialization_byte(reader):
+    return (await reader.read_bytes(1))[0]
 
 
 async def _read_serialization_varuint(reader, field):
     result = 0
     for shift in range(0, 64, 7):
-        byte = await read_serialization_byte(reader, field)
+        byte = await read_serialization_byte(reader)
         if shift == 63 and byte > 1:
             raise DataError(f"Invalid Native {field} VarUInt")
         result |= (byte & 0x7F) << shift
@@ -45,12 +38,12 @@ async def _read_serialization_varuint(reader, field):
 
 
 async def _read_serialization_kinds(reader):
-    tag = await read_serialization_byte(reader, "serialization kind")
+    tag = await read_serialization_byte(reader)
     if tag == 5:
         count = await _read_serialization_varuint(reader, "serialization kind count")
         if not 1 <= count <= 3:
             raise DataError(f"Invalid Native serialization kind count: {count}")
-        stack = tuple(await _read_serialization_bytes(reader, count, "serialization kind stack"))
+        stack = tuple(await reader.read_bytes(count))
         valid = stack in _SERIALIZATION_TAGS.values() or stack == (
             SerializationKind.DEFAULT,
             SerializationKind.SPARSE,
@@ -181,7 +174,7 @@ class Column:
 
         try:
             return await self._read_serialized_data(n_items, self.serialization_kinds)
-        except (OperationalError, struct_error, OverflowError) as exc:
+        except (struct_error, OverflowError) as exc:
             kind = SerializationKind(self.serialization_kinds[-1]).name.title()
             raise DataError(f"Invalid Native {kind} payload: {exc}") from exc
 
@@ -199,12 +192,10 @@ class Column:
         if row_count != n_items:
             raise DataError(f"Native Replicated row count {row_count} does not match {n_items}")
 
-        width = await read_serialization_byte(self.reader, "Replicated index width")
+        width = await read_serialization_byte(self.reader)
         if width not in _INDEX_FORMATS:
             raise DataError(f"Invalid Native Replicated index width: {width}")
-        raw_indexes = await _read_serialization_bytes(
-            self.reader, n_items * width, "Replicated indexes"
-        )
+        raw_indexes = await self.reader.read_bytes(n_items * width)
         # The writer can send a slice of the indexes but always sends all nested values.
         nested_count = await _read_serialization_varuint(self.reader, "Replicated nested row count")
         indexes = [index for (index,) in iter_unpack(_INDEX_FORMATS[width], raw_indexes)]

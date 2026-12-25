@@ -1,6 +1,5 @@
 from array import array
 from struct import Struct
-from struct import error as struct_error
 
 from asynch.errors import DataError
 from asynch.proto.columns.base import Column
@@ -88,12 +87,9 @@ class String(Column):
 
     async def _read_size_stream_bytes(self, size, field):
         try:
-            packet = await self.reader.read_bytes(size)
-        except (EOFError, struct_error) as exc:
+            return await self.reader.read_bytes(size)
+        except EOFError as exc:
             raise DataError(f"Truncated Native String {field}") from exc
-        if len(packet) != size:
-            raise DataError(f"Truncated Native String {field}")
-        return packet
 
     async def _read_size_stream(self, n_items):
         if not 0 <= n_items <= _MAX_STRING_OFFSETS:
