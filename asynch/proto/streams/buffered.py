@@ -39,16 +39,21 @@ class BufferedWriter:
     async def flush(self):
         if not self.writer:
             return
-        self.writer.write(self.buffer)
-        self.buffer = bytearray()
-        self.position = 0
-        if self.timeout is None:
-            await self.writer.drain()
-        else:
-            try:
+        try:
+            self.writer.write(self.buffer)
+            self.buffer = bytearray()
+            self.position = 0
+            if self.timeout is None:
+                await self.writer.drain()
+            else:
                 await asyncio.wait_for(self.writer.drain(), timeout=self.timeout)
-            except asyncio.TimeoutError as exc:
-                raise SocketTimeoutError("Socket write timed out") from exc
+        except asyncio.TimeoutError as exc:  # An OSError as well from Python 3.11 on.
+            raise SocketTimeoutError("Socket write timed out") from exc
+        except (OSError, RuntimeError) as exc:
+            # uvloop raises RuntimeError for a write to a transport that is already closed.
+            if isinstance(exc, RuntimeError) and not self.writer.is_closing():
+                raise
+            raise NetworkError(str(exc)) from exc
 
     async def write_bytes(self, data: Union[bytes, bytearray, memoryview]):
         self.buffer.extend(data)

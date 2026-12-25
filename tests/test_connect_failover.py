@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ from asynch.proto.streams.buffered import BufferedWriter
 from tests.test_proto.protocol_helpers import server_hello_packet
 
 QUERY = "SELECT business"
+INSERT = "INSERT INTO business VALUES"
 AUTHENTICATION_FAILED = 516
 
 
@@ -62,17 +64,20 @@ class _Server:
 
 
 class FakeNode(_Server):
-    """Send one scripted answer to the client Hello and one to `QUERY`."""
+    """Send one scripted answer to the client Hello and one to its first query."""
 
-    def __init__(self, *answers: bytes, drops_client: bool = False):
+    def __init__(
+        self, *answers: bytes, drops_client: bool = False, reset_after: float = float("inf")
+    ):
         self.answers = answers
         self.drops_client = drops_client
+        self.reset_after = reset_after
         self.sessions = []
 
     async def serve(self, reader, writer):
         session = bytearray()
         self.sessions.append(session)
-        script = list(zip((constants.DBMS_NAME, QUERY), self.answers))
+        script = list(zip((constants.DBMS_NAME, "business"), self.answers))
         while data := await reader.read(65536):
             session += data
             if script and script[0][0].encode() in session:
@@ -80,6 +85,12 @@ class FakeNode(_Server):
                 if self.drops_client and not script:
                     # A full close with unread client data would send RST instead of FIN.
                     writer.write_eof()
+            if len(session) > self.reset_after:
+                linger = struct.pack("ii", 1, 0)
+                writer.get_extra_info("socket").setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, linger
+                )
+                return
 
 
 class Relay(_Server):
@@ -109,17 +120,16 @@ def _addresses(first, second):
     return {"host": "127.0.0.1", "port": first, "alt_hosts": f"127.0.0.1:{second}"}
 
 
-async def _result_packets(compression):
-    """The answer to a query with two rows: a header block, the rows and EndOfStream."""
+async def _data_packets(*blocks, compression=False):
+    """Data packets with the given rows. An empty block only describes the columns."""
     conn = ProtoConnection(compression=compression)
     conn.context.server_info = SimpleNamespace(used_revision=constants.CLIENT_REVISION)
     conn.writer = BufferedWriter()
     block_writer = conn.get_block_writer()
-    for rows in ([], [(1, "ab"), (2, "cd")]):
+    for rows in blocks:
         await conn.writer.write_varint(ServerPacket.DATA)
         await conn.writer.write_str("")
         await block_writer.write(RowOrientedBlock([("n", "UInt64"), ("s", "String")], rows))
-    await conn.writer.write_varint(ServerPacket.END_OF_STREAM)
     return bytes(conn.writer.buffer)
 
 
@@ -217,7 +227,9 @@ def test_round_robin_warns_once_that_it_is_not_implemented(round_robin, shown):
 @pytest.mark.parametrize("compression", [False, "lz4"])
 async def test_cut_result_is_a_network_error_and_the_query_runs_once(compression):
     hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
-    result = await _result_packets(compression)
+    rows = [(1, "ab"), (2, "cd")]
+    result = await _data_packets([], rows, compression=compression)
+    result += bytes([ServerPacket.END_OF_STREAM])
 
     async def query(first, second):
         # The query opens the connection, so that no Ping comes before it.
@@ -231,13 +243,42 @@ async def test_cut_result_is_a_network_error_and_the_query_runs_once(compression
 
     async with FakeNode(hello, result) as backup:
         async with FakeNode(hello, result) as primary:
-            assert await query(primary, backup) == [(1, "ab"), (2, "cd")]
+            assert await query(primary, backup) == rows
         for cut in range(len(result)):
             async with FakeNode(hello, result[:cut], drops_client=True) as primary:
                 with pytest.raises(NetworkError):
                     await query(primary, backup)
             assert [session.count(QUERY.encode()) for session in primary.sessions] == [1]
         assert backup.sessions == []
+
+
+@pytest.mark.no_clickhouse
+async def test_insert_cut_during_the_upload_is_a_network_error_and_is_not_sent_again():
+    hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
+    answers = hello, await _data_packets([])
+    rows = [(number, "x" * 32768) for number in range(256)]  # More than the sockets can buffer.
+    async with FakeNode(*answers, reset_after=100_000) as primary, FakeNode(*answers) as backup:
+        conn = Connection(**_addresses(primary.port, backup.port))
+        with pytest.raises(NetworkError):
+            await conn.cursor().execute(INSERT, rows)
+        assert [session.count(INSERT.encode()) for session in primary.sessions] == [1]
+        assert backup.sessions == []
+
+
+@pytest.mark.no_clickhouse
+async def test_error_raised_by_the_inserted_rows_is_not_a_network_error():
+    error = ConnectionResetError("the rows come from another service")
+
+    def rows():
+        yield 1, "ab"
+        raise error
+
+    hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
+    async with FakeNode(hello, await _data_packets([])) as node:
+        conn = Connection(host="127.0.0.1", port=node.port)
+        with pytest.raises(OSError) as exc_info:
+            await conn.cursor().execute(INSERT, rows())
+        assert exc_info.value is error
 
 
 @pytest.mark.parametrize("outage", ["connection refused", "closed during the handshake"])

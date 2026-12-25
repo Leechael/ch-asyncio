@@ -8,14 +8,16 @@
   when a node closes the connection during the handshake. A refused connection,
   a timeout and a reset already did this. An answer from the server, such as a
   failed login, still ends the attempt.
-- Raise `NetworkError` when the server closes the connection during a query.
-  Depending on the last byte received, this used to be `OperationalError`,
-  `DataError`, `ChecksumDoesntMatchError` or a bare `struct.error`.
-  `NetworkError` is a subclass of `OperationalError`, so code that catches
-  `OperationalError` keeps working. Code that catches one of the other three for
-  a lost connection should catch `NetworkError` instead. The query is not sent
-  again. Not changed: with streamed results, `fetchone()` and `async for` still
-  end without an error when the connection is lost.
+- Raise `NetworkError` when the connection is lost during a query, both while
+  sending and while receiving. Sending raised the plain socket error, such as
+  `ConnectionResetError`, which is now the `__cause__`. Receiving raised
+  `OperationalError`, `DataError`, `ChecksumDoesntMatchError` or a bare
+  `struct.error`, depending on the last byte received. `NetworkError` is a
+  subclass of `OperationalError`, so code that catches `OperationalError` keeps
+  working. Code that catches one of the other types for a lost connection should
+  catch `NetworkError` instead. The query is not sent again. Not changed: with
+  streamed results, `fetchone()` and `async for` still end without an error when
+  the connection is lost.
 - `Connection.host` and `Connection.port` return the connected address while the
   connection is open. Before connecting and after closing they return the first
   configured address, as before.

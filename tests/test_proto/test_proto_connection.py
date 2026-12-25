@@ -253,8 +253,15 @@ async def test_cancel_only_after_outgoing_query_frames(native_insert):
 
 @pytest.mark.no_clickhouse
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, OSError("write failed"), asyncio.CancelledError()])
-async def test_cancel_send_cannot_overlap_a_later_query(failure):
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        (None, None),
+        (OSError("write failed"), NetworkError),
+        (asyncio.CancelledError(), asyncio.CancelledError),
+    ],
+)
+async def test_cancel_send_cannot_overlap_a_later_query(failure, expected):
     conn = _query_cancel_connection()
     sending = asyncio.Event()
     release = asyncio.Event()
@@ -291,7 +298,7 @@ async def test_cancel_send_cannot_overlap_a_later_query(failure):
                 cancel.cancel()
             else:
                 release.set()
-            with pytest.raises(type(failure)):
+            with pytest.raises(expected):
                 await asyncio.wait_for(cancel, timeout=2)
             transport.transport.abort.assert_called_once()
             assert not conn.connected
