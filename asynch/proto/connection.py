@@ -1565,10 +1565,14 @@ class Connection:
         for host, port in self.hosts:
             logger.debug("Connecting to %s:%s", host, port)
             try:
-                return await self._connect_with_timeout(host, port)
+                result = await self._connect_with_timeout(host, port)
             except (asyncio.TimeoutError, SocketTimeoutError, NetworkError, OSError) as e:
                 err = e
                 logger.warning("Failed to connect to %s:%s", host, port, exc_info=True)
+            else:
+                if err is not None:
+                    logger.warning("Connected to the alternative address %s:%s", host, port)
+                return result
         if err is not None:
             if isinstance(err, (SocketTimeoutError, NetworkError)):
                 raise err

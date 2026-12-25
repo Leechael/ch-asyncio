@@ -1,6 +1,7 @@
 """Which configured address a connection uses when a node drops it."""
 
 import asyncio
+import logging
 import socket
 import threading
 from types import SimpleNamespace
@@ -170,6 +171,30 @@ async def test_host_and_port_name_the_connected_address():
         async with conn:
             assert (conn.host, conn.port) == ("127.0.0.1", backup.port)
         assert (conn.host, conn.port) == ("localhost", primary.port)
+
+
+@pytest.mark.no_clickhouse
+async def test_log_names_the_connected_address_only_after_a_failover(caplog):
+    caplog.set_level(logging.DEBUG)
+    hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
+
+    def driver_warnings():
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("asynch") and record.levelno >= logging.WARNING
+        ]
+
+    async with FakeNode(b"", drops_client=True) as down, FakeNode(hello) as healthy:
+        url = "clickhouse://reader:s3cret@127.0.0.1"
+        async with Connection(f"{url}:{healthy.port}/?alt_hosts=127.0.0.1:{down.port}"):
+            assert driver_warnings() == []
+        async with Connection(f"{url}:{down.port}/?alt_hosts=127.0.0.1:{healthy.port}"):
+            assert driver_warnings() == [
+                f"Failed to connect to 127.0.0.1:{down.port}",
+                f"Connected to the alternative address 127.0.0.1:{healthy.port}",
+            ]
+    assert "s3cret" not in caplog.text
 
 
 @pytest.mark.no_clickhouse
