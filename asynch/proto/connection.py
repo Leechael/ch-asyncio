@@ -403,7 +403,12 @@ def _prepare_insert_returning(query: str, has_data: bool) -> tuple[str, bool]:
 
 @lru_cache(maxsize=None)  # Python shows a warning again after any catch_warnings() block.
 def _warn_round_robin_not_implemented() -> None:
-    warnings.warn("round_robin is not implemented: addresses are tried in the configured order")
+    # Skips this function and both constructors, to name the line that calls
+    # asynch.connection.Connection().
+    warnings.warn(
+        "round_robin is not implemented: addresses are tried in the configured order",
+        stacklevel=4,
+    )
 
 
 class QueryProcessingStage:

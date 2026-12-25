@@ -220,7 +220,9 @@ def test_round_robin_warns_once_that_it_is_not_implemented(round_robin, shown):
     result = subprocess.run(
         [sys.executable, "-W", "always", "-c", script], capture_output=True, text=True, check=True
     )
-    assert result.stderr.count("UserWarning: round_robin is not implemented") == shown
+    # Line 2 of the script is the one that calls Connection().
+    assert result.stderr.count("<string>:2: UserWarning: round_robin is not implemented") == shown
+    assert result.stderr.count("UserWarning") == shown
 
 
 @pytest.mark.no_clickhouse
