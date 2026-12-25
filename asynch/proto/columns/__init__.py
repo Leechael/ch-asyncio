@@ -1,9 +1,5 @@
-from struct import error as struct_error
-
 from ...errors import (
     ColumnTypeMismatchException,
-    DataError,
-    OperationalError,
     StructPackException,
     TypeMismatchError,
     UnknownTypeError,
@@ -304,12 +300,7 @@ async def read_column(
     if not n_items:
         return ()
 
-    try:
-        await column.read_state_prefix()
-    except (OperationalError, struct_error) as exc:
-        if not has_custom_serialization:
-            raise
-        raise DataError(f"Invalid Native serialization state prefix: {exc}") from exc
+    await column.read_state_prefix()
     return await column.read_serialized_data(n_items)
 
 

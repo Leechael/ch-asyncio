@@ -6,7 +6,7 @@ from typing import Optional, Union
 
 import leb128
 
-from asynch.errors import OperationalError, SocketTimeoutError, TooLargeStringSize
+from asynch.errors import NetworkError, SocketTimeoutError, TooLargeStringSize
 from asynch.proto import constants
 from asynch.proto.compression import BaseCompressor, get_decompressor_cls
 
@@ -143,15 +143,6 @@ class BufferedReader:
             self._reset_buffer()
             await self._read_into_buffer()
 
-    def _is_buffer_empty(self):
-        return not (self.buffer or self.position)
-
-    async def _is_buffer_readable(self) -> bool:
-        await self._refill_buffer()
-        if self._is_buffer_empty():
-            return False
-        return True
-
     def _reset_buffer(self):
         self.position = 0
         self.buffer = bytearray()
@@ -166,6 +157,11 @@ class BufferedReader:
             self.metrics.network_wait += perf_counter() - start_time
             self.metrics.socket_reads += 1
             self.metrics.bytes_read += len(packet)
+        # A stream returns no bytes only after the peer closed the connection.
+        if not packet:
+            raise NetworkError(
+                "Failed to read data from socket. Likely the connection was closed by the remote."
+            )
         self.buffer.extend(packet)
         self.current_buffer_size = len(self.buffer)
 
@@ -176,20 +172,17 @@ class BufferedReader:
 
     async def read_varint(self):
         packets = bytearray()
-        while await self._is_buffer_readable():
+        while True:
+            await self._refill_buffer()
             packet = self._read_one()
             packets.append(packet)
             if packet < 0x80:
                 return leb128.u.decode(packets)
 
-        msg = "Failed to read data from socket. Likely the connection was closed by the remote."
-        raise OperationalError(msg)
-
     async def read_bytes(self, length: int):
         packets = bytearray()
         while length > 0:
-            if not (await self._is_buffer_readable()):
-                break
+            await self._refill_buffer()
             read_position = self.position + length
             packet = self.buffer[self.position : read_position]  # noqa: E203
             length -= len(packet)
@@ -199,8 +192,6 @@ class BufferedReader:
 
     async def read_fixed_str(self, length: int, as_bytes: bool = False):
         packet = await self.read_bytes(length)
-        if len(packet) != length:
-            raise OperationalError(f"Truncated string: expected {length} bytes, got {len(packet)}")
         if as_bytes:
             return bytes(packet)
         try:

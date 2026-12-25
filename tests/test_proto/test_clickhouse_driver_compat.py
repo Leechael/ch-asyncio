@@ -28,7 +28,7 @@ from asynch.proto.streams.block import BlockWriter
 from asynch.proto.streams.buffered import BufferedReader, BufferedWriter
 from asynch.proto.utils.dsn import parse_dsn
 from asynch.proto.utils.escape import escape_params
-from tests.test_proto.protocol_helpers import assert_reader_exhausted
+from tests.test_proto.protocol_helpers import assert_reader_exhausted, server_hello_packet
 
 
 def _read_varint(buffer: bytes, position: int) -> tuple[int, int]:
@@ -152,40 +152,6 @@ def _skip_client_info_to_script_numbers(buffer: bytes) -> int:
     _, position = _read_varint(buffer, position)  # count_participating_replicas
     _, position = _read_varint(buffer, position)  # number_of_current_replica
     return position
-
-
-async def _server_hello_packet(
-    *,
-    server_revision: int,
-    used_revision: int | None = None,
-) -> bytes:
-    used_revision = constants.CLIENT_REVISION if used_revision is None else used_revision
-    writer = BufferedWriter()
-    await writer.write_varint(ServerPacket.HELLO)
-    await writer.write_str("ClickHouse")
-    await writer.write_varint(24)
-    await writer.write_varint(12)
-    await writer.write_varint(server_revision)
-    if used_revision >= constants.DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL:
-        await writer.write_varint(constants.DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION)
-    await writer.write_str("UTC")
-    await writer.write_str("server")
-    await writer.write_varint(1)
-    if used_revision >= constants.DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS:
-        await writer.write_str("notchunked")
-        await writer.write_str("notchunked")
-    await writer.write_varint(0)  # password complexity rules size
-    await writer.write_uint64(42)  # interserver secret v2 nonce
-    if used_revision >= constants.DBMS_MIN_REVISION_WITH_SERVER_SETTINGS:
-        await writer.write_str("max_threads")
-        await writer.write_uint8(0)
-        await writer.write_str("8")
-        await writer.write_str("")
-    if used_revision >= constants.DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION:
-        await writer.write_varint(constants.DBMS_QUERY_PLAN_SERIALIZATION_VERSION)
-    if used_revision >= constants.DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL:
-        await writer.write_varint(constants.DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION)
-    return bytes(writer.buffer)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -458,7 +424,7 @@ async def test_tcp_client_info_trailing_fields(revision, expected_suffix):
 @pytest.mark.asyncio
 async def test_upstream_receive_hello_tracks_used_revision():
     stream = asyncio.StreamReader()
-    stream.feed_data(await _server_hello_packet(server_revision=54483))
+    stream.feed_data(await server_hello_packet(server_revision=54483))
     stream.feed_eof()
 
     conn = ProtoConnection()
@@ -523,7 +489,7 @@ async def test_upstream_profile_info_reads_rows_before_aggregation_at_revision_5
 async def test_upstream_receive_hello_reads_chunked_capabilities_at_revision_54470():
     stream = asyncio.StreamReader()
     stream.feed_data(
-        await _server_hello_packet(
+        await server_hello_packet(
             server_revision=54470,
             used_revision=constants.DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS,
         )
@@ -546,7 +512,7 @@ async def test_upstream_receive_hello_reads_chunked_capabilities_at_revision_544
 async def test_upstream_receive_hello_reads_parallel_replicas_version_at_revision_54471():
     stream = asyncio.StreamReader()
     stream.feed_data(
-        await _server_hello_packet(
+        await server_hello_packet(
             server_revision=constants.DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL,
             used_revision=constants.DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL,
         )
@@ -570,7 +536,7 @@ async def test_upstream_receive_hello_reads_parallel_replicas_version_at_revisio
 async def test_upstream_receive_hello_reads_server_settings_at_revision_54474():
     stream = asyncio.StreamReader()
     stream.feed_data(
-        await _server_hello_packet(
+        await server_hello_packet(
             server_revision=constants.DBMS_MIN_REVISION_WITH_SERVER_SETTINGS,
             used_revision=constants.DBMS_MIN_REVISION_WITH_SERVER_SETTINGS,
         )
@@ -591,7 +557,7 @@ async def test_upstream_receive_hello_reads_server_settings_at_revision_54474():
 async def test_upstream_receive_hello_reads_query_plan_version_at_revision_54477():
     stream = asyncio.StreamReader()
     stream.feed_data(
-        await _server_hello_packet(
+        await server_hello_packet(
             server_revision=constants.DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION,
             used_revision=constants.DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION,
         )
@@ -614,7 +580,7 @@ async def test_upstream_receive_hello_reads_query_plan_version_at_revision_54477
 async def test_upstream_receive_hello_reads_cluster_function_version_at_revision_54479():
     stream = asyncio.StreamReader()
     stream.feed_data(
-        await _server_hello_packet(
+        await server_hello_packet(
             server_revision=constants.DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL,
             used_revision=constants.DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL,
         )

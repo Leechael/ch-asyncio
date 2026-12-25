@@ -97,10 +97,7 @@ class BaseDecompressor:
         await self.writer.write_bytes(compressed)
         if CityHash128(self.writer.buffer) != compressed_hash:
             raise ChecksumDoesntMatchError()
-        reader = self.reader.__class__(reader=self.reader.reader)
-        reader.buffer = compressed
-        reader.current_buffer_size = len(compressed)
-        uncompressed_size = await reader.read_uint32()
+        (uncompressed_size,) = struct.unpack_from("<I", compressed)
         if on_frame is not None:
             on_frame(compressed_size, uncompressed_size)
         compressed = compressed[4:compressed_size]

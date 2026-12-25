@@ -1566,11 +1566,11 @@ class Connection:
             logger.debug("Connecting to %s:%s", host, port)
             try:
                 return await self._connect_with_timeout(host, port)
-            except (asyncio.TimeoutError, SocketTimeoutError, OSError, ConnectionError) as e:
+            except (asyncio.TimeoutError, SocketTimeoutError, NetworkError, OSError) as e:
                 err = e
                 logger.warning("Failed to connect to %s:%s", host, port, exc_info=True)
         if err is not None:
-            if isinstance(err, SocketTimeoutError):
+            if isinstance(err, (SocketTimeoutError, NetworkError)):
                 raise err
             if isinstance(err, asyncio.TimeoutError):
                 raise SocketTimeoutError(str(err)) from err

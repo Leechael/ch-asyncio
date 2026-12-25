@@ -14,7 +14,6 @@ from asynch.errors import (
     ErrorCode,
     InterfaceError,
     NetworkError,
-    OperationalError,
     PartiallyConsumedQueryError,
     ServerException,
     SocketTimeoutError,
@@ -317,10 +316,8 @@ async def test_native_string_size_stream_checks_offsets_across_batches(monkeypat
 @pytest.mark.parametrize(
     "rows,wire,message",
     [
-        (2, struct.pack("<Q", 2) + b"\x01", "Truncated Native String offsets"),
         (2, struct.pack("<2Q", 2, 1), "String offsets.*decreas"),
         (1, struct.pack("<Q", 1 << 63), "String payload.*limit"),
-        (2, struct.pack("<2Q", 0, 2) + b"x", "Truncated Native String payload"),
         (1_000_000_001, b"", "String offset count.*limit"),
     ],
 )
@@ -332,13 +329,10 @@ async def test_invalid_native_string_size_stream(rows, wire, message):
 @pytest.mark.parametrize(
     "revision, spec, wire, message",
     [
-        (_REPLICATED_REVISION, "UInt8", b"", "custom serialization flag"),
         (_REPLICATED_REVISION, "UInt8", b"\x02", "custom serialization flag"),
-        (_REPLICATED_REVISION, "UInt8", b"\x01", "serialization kind"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\xff", "serialization kind"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x02", "serialization kind"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x03", "serialization kind"),
-        (_REPLICATED_REVISION, "UInt8", b"\x01\x05\x03\x00\x01", "serialization kind"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x05\x03\x00\x03\x01", "serialization kind stack"),
         (
             _REPLICATED_REVISION,
@@ -346,31 +340,73 @@ async def test_invalid_native_string_size_stream(rows, wire, message):
             b"\x01\x05" + b"\x80" * 10,
             "serialization kind count.*VarUInt",
         ),
-        (
-            _REPLICATED_REVISION,
-            "LowCardinality(String)",
-            b"\x01\x04\x01",
-            "serialization state prefix",
-        ),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x04\x02", "Replicated.*row count"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x04\x01\x03", "Replicated.*index width"),
-        (_REPLICATED_REVISION, "UInt8", b"\x01\x04\x01\x02\x00", "Replicated.*indexes"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x04\x01\x01\x01\x01", "Replicated.*index.*bounds"),
         (_REPLICATED_REVISION, "UInt8", b"\x01\x04\x01\x01\x00\x00", "Replicated.*index.*bounds"),
-        (_REPLICATED_REVISION, "UInt8", b"\x01\x04\x01\x01\x00\x01", "Replicated.*payload"),
-        (_REPLICATED_REVISION, "String", b"\x01\x04\x01\x01\x00\x01\x04x", "Replicated.*payload"),
+        (
+            _REPLICATED_REVISION,
+            "UInt8",
+            b"\x01\x04\x01\x01\x00" + b"\x80" * 9 + b"\x01",  # 2**63 nested rows
+            "Replicated.*payload",
+        ),
         (
             _NULLABLE_SPARSE_REVISION,
             "Nullable(UInt8)",
             b"\x01\x01" + _end_of_sparse(2),
             "Sparse.*row count",
         ),
-        (_NULLABLE_SPARSE_REVISION, "Nullable(UInt8)", b"\x01\x01\x00", "Sparse.*offset"),
     ],
 )
 async def test_invalid_native_serialization(revision, spec, wire, message):
     with pytest.raises(DataError, match=message):
         await _read_serialized_block(revision, 1, ("v", spec, wire))
+
+
+@pytest.mark.parametrize(
+    "revision, rows, spec, wire",
+    [
+        pytest.param(_REPLICATED_REVISION, 1, "UInt8", b"", id="custom serialization flag"),
+        pytest.param(_REPLICATED_REVISION, 1, "UInt8", b"\x01", id="kind"),
+        pytest.param(_REPLICATED_REVISION, 1, "UInt8", b"\x01\x05\x03\x00\x01", id="kind stack"),
+        pytest.param(
+            _REPLICATED_REVISION, 1, "LowCardinality(String)", b"\x01\x04\x01", id="state prefix"
+        ),
+        pytest.param(
+            _REPLICATED_REVISION, 1, "UInt8", b"\x01\x04\x01\x02\x00", id="replicated indexes"
+        ),
+        pytest.param(
+            _REPLICATED_REVISION, 1, "UInt8", b"\x01\x04\x01\x01\x00\x01", id="replicated integer"
+        ),
+        pytest.param(
+            _REPLICATED_REVISION,
+            1,
+            "String",
+            b"\x01\x04\x01\x01\x00\x01\x04x",
+            id="replicated string",
+        ),
+        pytest.param(
+            _NULLABLE_SPARSE_REVISION, 1, "Nullable(UInt8)", b"\x01\x01\x00", id="sparse offset"
+        ),
+        pytest.param(
+            _STRING_SIZE_REVISION,
+            2,
+            "String",
+            b"\x00" + struct.pack("<Q", 2) + b"\x01",
+            id="string offsets",
+        ),
+        pytest.param(
+            _STRING_SIZE_REVISION,
+            2,
+            "String",
+            b"\x00" + struct.pack("<2Q", 0, 2) + b"x",
+            id="string payload",
+        ),
+    ],
+)
+async def test_truncated_native_payload_is_a_network_error(revision, rows, spec, wire):
+    with pytest.raises(NetworkError):
+        await _read_serialized_block(revision, rows, ("v", spec, wire))
 
 
 @pytest.mark.parametrize(
@@ -482,18 +518,16 @@ async def test_successful_use_tracks_database_only_after_response(method):
 async def test_query_without_complete_response_disconnects(method, failure):
     conn, source, stream = _query_connection()
     original_database = conn.database
+    expected = NetworkError
     if failure == "drop":
         source.feed_eof()
-        expected = OperationalError
     elif failure == "truncated_terminal":
         source.feed_data(bytes([ServerPacket.END_OF_STREAM | 0x80]))
         source.feed_eof()
-        expected = OperationalError
     elif failure == "truncated_nested":
         nested = await _exception_body(ErrorCode.BAD_ARGUMENTS, "nested failure")
         source.feed_data((await _exception_packet(nested=nested))[:-1])
         source.feed_eof()
-        expected = struct.error
     else:
         source.feed_data(bytes([ServerPacket.EXCEPTION]))
         conn.receive_exception = AsyncMock(side_effect=ServerException("parser failed mid-packet"))
@@ -579,6 +613,7 @@ async def test_direct_connect_disconnects_on_handshake_failure(monkeypatch, fail
     stream = _wire_stream()
     open_connection = AsyncMock(return_value=(source, stream))
     monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    attempts = 1
     if failure == "server_error":
         source.feed_data(await _exception_packet(ErrorCode.WRONG_PASSWORD))
         expected = ServerException
@@ -588,16 +623,17 @@ async def test_direct_connect_disconnects_on_handshake_failure(monkeypatch, fail
     else:
         source.feed_data((await _hello_packet())[:-1])
         source.feed_eof()
-        expected = OperationalError
+        expected = NetworkError
+        attempts = len(conn.hosts)
 
     with pytest.raises(expected) as exc_info:
         await conn.connect()
 
     if failure == "server_error":
         assert exc_info.value.code == ErrorCode.WRONG_PASSWORD
-    open_connection.assert_awaited_once()
+    assert open_connection.await_count == attempts
     _assert_handshake_cleared(conn)
-    stream.transport.abort.assert_called_once()
+    assert stream.transport.abort.call_count == attempts
     stream.wait_closed.assert_not_awaited()
 
 
@@ -1237,7 +1273,7 @@ async def test_public_ping_writes_only_one_native_packet(revision, fields):
     "failure,expected,cause,writes",
     [
         ("eof", NetworkError, EOFError, 0),
-        ("partial", NetworkError, OperationalError, 1),
+        ("partial", NetworkError, type(None), 1),
         ("reset", NetworkError, ConnectionResetError, 1),
         ("packet", NetworkError, UnexpectedPacketFromServerError, 1),
         ("read_timeout", SocketTimeoutError, asyncio.TimeoutError, 1),
@@ -1501,13 +1537,27 @@ async def test_corrupt_compressed_checksum_is_rejected():
         await reader.read_bytes(1)
 
 
+async def test_complete_compressed_frame_without_a_size_is_not_a_network_error():
+    payload = bytes([CompressionMethodByte.LZ4]) + struct.pack("<I", 7) + b"\x01\x02"
+    frame = BufferedWriter()
+    await frame.write_uint128(import_cityhash()(payload))
+    await frame.write_bytes(payload)
+    stream = asyncio.StreamReader()
+    stream.feed_data(frame.buffer)
+    stream.feed_eof()
+    reader = CompressedBufferedReader(BufferedReader(stream), stream)
+
+    with pytest.raises(struct.error):
+        await reader.read_bytes(1)
+
+
 async def test_truncated_fixed_width_value_is_rejected():
     stream = asyncio.StreamReader()
     stream.feed_data(b"\x01\x02")
     stream.feed_eof()
     reader = BufferedReader(stream)
 
-    with pytest.raises(struct.error):
+    with pytest.raises(NetworkError):
         await reader.read_uint64()
 
 
