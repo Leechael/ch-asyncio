@@ -6,6 +6,7 @@ import socket
 import ssl
 import warnings
 from collections.abc import AsyncGenerator
+from functools import lru_cache
 from sys import platform
 from time import perf_counter, time
 from types import GeneratorType
@@ -400,6 +401,11 @@ def _prepare_insert_returning(query: str, has_data: bool) -> tuple[str, bool]:
     return query, upload
 
 
+@lru_cache(maxsize=None)  # Python shows a warning again after any catch_warnings() block.
+def _warn_round_robin_not_implemented() -> None:
+    warnings.warn("round_robin is not implemented: addresses are tried in the configured order")
+
+
 class QueryProcessingStage:
     """Determines till which state SELECT query should be executed."""
 
@@ -497,6 +503,8 @@ class Connection:
         self.sync_request_timeout = sync_request_timeout
         self.settings_is_important = settings_is_important
         self.round_robin = round_robin
+        if round_robin:
+            _warn_round_robin_not_implemented()
         self.tcp_keepalive = tcp_keepalive
         self.disable_reconnect = disable_reconnect
         self._lock = asyncio.Lock()

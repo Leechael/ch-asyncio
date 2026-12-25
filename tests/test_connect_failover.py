@@ -3,6 +3,8 @@
 import asyncio
 import logging
 import socket
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -195,6 +197,20 @@ async def test_log_names_the_connected_address_only_after_a_failover(caplog):
                 f"Connected to the alternative address 127.0.0.1:{healthy.port}",
             ]
     assert "s3cret" not in caplog.text
+
+
+@pytest.mark.no_clickhouse
+@pytest.mark.parametrize("round_robin, shown", [(0, 0), (1, 1)])
+def test_round_robin_warns_once_that_it_is_not_implemented(round_robin, shown):
+    script = (
+        "from asynch.connection import Connection\n"
+        f"for _ in range(3): Connection('clickhouse://127.0.0.1?round_robin={round_robin}')"
+    )
+    # A new process, because the warning is shown once per process.
+    result = subprocess.run(
+        [sys.executable, "-W", "always", "-c", script], capture_output=True, text=True, check=True
+    )
+    assert result.stderr.count("UserWarning: round_robin is not implemented") == shown
 
 
 @pytest.mark.no_clickhouse
