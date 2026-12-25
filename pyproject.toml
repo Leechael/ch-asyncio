@@ -4,7 +4,7 @@ build-backend = "pdm.backend"
 
 [project]
 name = "ch-asyncio"
-version = "0.5.0"
+version = "0.5.1"
 description = "An asyncio driver for ClickHouse with native TCP support"
 authors = [
     {name = "long2ice",email = "long2ice@gmail.com"},
