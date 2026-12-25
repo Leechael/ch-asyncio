@@ -1140,6 +1140,11 @@ class Connection:
             if finalize_query:
                 self.terminate()
             raise SocketTimeoutError(str(e)) from e
+        except NetworkError:
+            # The reader reports a clean close this way, a reset arrives as an OSError.
+            if finalize_query:
+                await self.disconnect()
+            raise
         except (ConnectionError, OSError) as e:
             if finalize_query:
                 await self.disconnect()

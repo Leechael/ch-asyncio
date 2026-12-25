@@ -253,6 +253,26 @@ async def test_cut_result_is_a_network_error_and_the_query_runs_once(compression
 
 
 @pytest.mark.no_clickhouse
+@pytest.mark.parametrize(
+    "ending", [{"drops_client": True}, {"reset_after": 100}], ids=["closed", "reset"]
+)
+async def test_direct_receive_disconnects_when_the_connection_is_lost(ending):
+    hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
+    # The query is longer than reset_after, the handshake is shorter.
+    answers = (hello, b"") if "drops_client" in ending else (hello,)
+    async with FakeNode(*answers, **ending) as node:
+        conn = ProtoConnection(host="127.0.0.1", port=node.port)
+        await conn.connect()
+        try:
+            await conn.send_query(QUERY)
+            with pytest.raises(NetworkError):
+                await conn.receive_packet()
+            assert not conn.connected
+        finally:
+            await conn.disconnect()
+
+
+@pytest.mark.no_clickhouse
 async def test_insert_cut_during_the_upload_is_a_network_error_and_is_not_sent_again():
     hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
     answers = hello, await _data_packets([])

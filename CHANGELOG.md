@@ -15,7 +15,9 @@
   `struct.error`, depending on the last byte received. `NetworkError` is a
   subclass of `OperationalError`, so code that catches `OperationalError` keeps
   working. Code that catches one of the other types for a lost connection should
-  catch `NetworkError` instead. The query is not sent again. Not changed: with
+  catch `NetworkError` instead. The query is not sent again. A clean close by
+  the server now closes the connection at once, also for direct users of the
+  protocol connection, as a reset already did. Not changed: with
   streamed results, `fetchone()` and `async for` still end without an error when
   the connection is lost.
 - `Connection.host` and `Connection.port` return the connected address while the
