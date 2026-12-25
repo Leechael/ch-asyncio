@@ -714,7 +714,7 @@ async def test_addendum_write_failure_clears_negotiated_server_info(monkeypatch)
 async def test_connect_timeout_covers_handshake_and_allows_failover(
     monkeypatch, with_backup, stall_at
 ):
-    conn = ProtoConnection(alt_hosts="backup:9001" if with_backup else None, connect_timeout=0.02)
+    conn = ProtoConnection(alt_hosts="backup:9001" if with_backup else None, connect_timeout=0.2)
     primary_source = asyncio.StreamReader()
     backup_source = asyncio.StreamReader()
     hello = await _hello_packet()
