@@ -52,8 +52,9 @@ class _Server:
         self._listener = await asyncio.start_server(self._handle, sock=self._socket)
 
     def stop(self):
-        self._listener.close()
-        self._socket = _bound_socket(self.port)
+        if self._listener.is_serving():
+            self._listener.close()
+            self._socket = _bound_socket(self.port)
 
     async def _handle(self, reader, writer):
         self._handlers.append(asyncio.current_task())
