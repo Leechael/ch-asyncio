@@ -162,6 +162,17 @@ async def test_peer_closing_on_accept_always_moves_on_to_the_next_address():
 
 
 @pytest.mark.no_clickhouse
+async def test_host_and_port_name_the_connected_address():
+    hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
+    async with FakeNode(b"", drops_client=True) as primary, FakeNode(hello) as backup:
+        conn = Connection(host="localhost", port=primary.port, alt_hosts=f"127.0.0.1:{backup.port}")
+        assert (conn.host, conn.port) == ("localhost", primary.port)
+        async with conn:
+            assert (conn.host, conn.port) == ("127.0.0.1", backup.port)
+        assert (conn.host, conn.port) == ("localhost", primary.port)
+
+
+@pytest.mark.no_clickhouse
 @pytest.mark.parametrize("compression", [False, "lz4"])
 async def test_cut_result_is_a_network_error_and_the_query_runs_once(compression):
     hello = await server_hello_packet(server_revision=constants.CLIENT_REVISION)
